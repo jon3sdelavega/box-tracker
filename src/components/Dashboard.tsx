@@ -1,0 +1,549 @@
+'use client';
+
+import { useEffect, useState, useMemo } from 'react';
+import { supabase } from '@/lib/supabase';
+import { Athlete, Coach, EXERCISES, ExerciseName, GymRecord } from '@/types/gym';
+import {
+  Search,
+  UserPlus,
+  LogOut,
+  Trophy,
+  Calendar,
+  TrendingUp,
+  Plus,
+  X,
+  Dumbbell,
+} from 'lucide-react';
+import {
+  ResponsiveContainer,
+  LineChart,
+  Line,
+  XAxis,
+  YAxis,
+  Tooltip,
+  CartesianGrid,
+  Legend,
+} from 'recharts';
+
+interface DashboardProps {
+  coach: Coach;
+  onLogout: () => void;
+}
+
+type SelectedSubject =
+  | { type: 'coach'; id: string; name: string }
+  | { type: 'athlete'; id: string; name: string };
+
+export default function Dashboard({ coach, onLogout }: DashboardProps) {
+  const [athletes, setAthletes] = useState<Athlete[]>([]);
+  const [records, setRecords] = useState<GymRecord[]>([]);
+  const [search, setSearch] = useState('');
+  const [loading, setLoading] = useState(true);
+
+  // Modal Nuevo Alumno
+  const [showNewAthlete, setShowNewAthlete] = useState(false);
+  const [newAthleteName, setNewAthleteName] = useState('');
+  const [savingAthlete, setSavingAthlete] = useState(false);
+
+  // Modal Detalle / Carga / Gráfica
+  const [selectedSubject, setSelectedSubject] = useState<SelectedSubject | null>(null);
+  const [selectedExercise, setSelectedExercise] = useState<ExerciseName>('Sentadilla');
+  const [prInput, setPrInput] = useState('');
+  const [rmInput, setRmInput] = useState('');
+  const [dateInput, setDateInput] = useState(() => new Date().toISOString().split('T')[0]);
+  const [savingRecord, setSavingRecord] = useState(false);
+
+  const fetchData = async () => {
+    const [athletesRes, recordsRes] = await Promise.all([
+      supabase.from('athletes').select('*').order('full_name', { ascending: true }),
+      supabase.from('records').select('*').order('recorded_at', { ascending: true }),
+    ]);
+
+    if (athletesRes.data) setAthletes(athletesRes.data as Athlete[]);
+    if (recordsRes.data) setRecords(recordsRes.data as GymRecord[]);
+    setLoading(false);
+  };
+
+  useEffect(() => {
+    let active = true;
+
+    async function loadInitialData() {
+      const [athletesRes, recordsRes] = await Promise.all([
+        supabase.from('athletes').select('*').order('full_name', { ascending: true }),
+        supabase.from('records').select('*').order('recorded_at', { ascending: true }),
+      ]);
+
+      if (!active) return;
+      if (athletesRes.data) setAthletes(athletesRes.data as Athlete[]);
+      if (recordsRes.data) setRecords(recordsRes.data as GymRecord[]);
+      setLoading(false);
+    }
+
+    loadInitialData();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Calcula el mejor PR, mejor RM y última fecha de registro para un Coach o Alumno
+  const getSummaryForSubject = (type: 'coach' | 'athlete', id: string) => {
+    const subjectRecords = records.filter((r) =>
+      type === 'coach' ? r.coach_owner_id === id : r.athlete_id === id
+    );
+
+    let lastDate: string | null = null;
+    subjectRecords.forEach((r) => {
+      if (!lastDate || r.recorded_at > lastDate) {
+        lastDate = r.recorded_at;
+      }
+    });
+
+    const summaryByExercise = EXERCISES.map((ex) => {
+      const exRecords = subjectRecords.filter((r) => r.exercise === ex);
+      const bestPr = exRecords.reduce<number | null>(
+        (max, r) => (r.pr_kg !== null && (max === null || Number(r.pr_kg) > max) ? Number(r.pr_kg) : max),
+        null
+      );
+      const bestRm = exRecords.reduce<number | null>(
+        (max, r) => (r.rm_kg !== null && (max === null || Number(r.rm_kg) > max) ? Number(r.rm_kg) : max),
+        null
+      );
+      return { exercise: ex, bestPr, bestRm };
+    });
+
+    return { lastDate, summaryByExercise };
+  };
+
+  const filteredAthletes = useMemo(() => {
+    const term = search.trim().toLowerCase();
+    if (!term) return athletes;
+    return athletes.filter((a) => a.full_name.toLowerCase().includes(term));
+  }, [athletes, search]);
+
+  const handleCreateAthlete = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newAthleteName.trim()) return;
+    setSavingAthlete(true);
+
+    const { error } = await supabase.from('athletes').insert({
+      full_name: newAthleteName.trim(),
+      created_by: coach.id,
+    });
+
+    setSavingAthlete(false);
+    if (!error) {
+      setNewAthleteName('');
+      setShowNewAthlete(false);
+      fetchData();
+    }
+  };
+
+  const handleSaveRecord = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedSubject) return;
+    if (!prInput && !rmInput) return;
+
+    setSavingRecord(true);
+    const payload = {
+      athlete_id: selectedSubject.type === 'athlete' ? selectedSubject.id : null,
+      coach_owner_id: selectedSubject.type === 'coach' ? selectedSubject.id : null,
+      exercise: selectedExercise,
+      pr_kg: prInput ? parseFloat(prInput) : null,
+      rm_kg: rmInput ? parseFloat(rmInput) : null,
+      recorded_at: dateInput,
+      logged_by_coach_id: coach.id,
+    };
+
+    const { error } = await supabase.from('records').insert(payload);
+    setSavingRecord(false);
+
+    if (!error) {
+      setPrInput('');
+      setRmInput('');
+      fetchData();
+    }
+  };
+
+  // Datos históricos filtrados para la gráfica del modal abierto
+  const chartData = useMemo(() => {
+    if (!selectedSubject) return [];
+    return records
+      .filter((r) => {
+        const matchesOwner =
+          selectedSubject.type === 'coach'
+            ? r.coach_owner_id === selectedSubject.id
+            : r.athlete_id === selectedSubject.id;
+        return matchesOwner && r.exercise === selectedExercise;
+      })
+      .map((r) => ({
+        fecha: r.recorded_at,
+        PR: r.pr_kg ? Number(r.pr_kg) : null,
+        RM: r.rm_kg ? Number(r.rm_kg) : null,
+      }));
+  }, [records, selectedSubject, selectedExercise]);
+
+  const coachSummary = getSummaryForSubject('coach', coach.id);
+
+  return (
+    <div className="min-h-screen bg-zinc-950 text-zinc-100 pb-16">
+      {/* Barra superior */}
+      <header className="sticky top-0 z-20 bg-zinc-950/90 backdrop-blur border-b border-zinc-800">
+        <div className="max-w-6xl mx-auto px-4 py-4 flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <Dumbbell className="w-6 h-6 text-amber-400" />
+            <span className="font-bold text-lg tracking-tight">BOX TRACKER</span>
+          </div>
+          <div className="flex items-center gap-3">
+            <span className="text-sm text-zinc-400 hidden sm:inline">
+              Coach: <strong className="text-amber-400">{coach.name}</strong>
+            </span>
+            <button
+              onClick={onLogout}
+              className="flex items-center gap-1.5 text-sm bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 px-3 py-2 rounded-xl text-zinc-300 transition"
+            >
+              <LogOut className="w-4 h-4" /> Salir
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="max-w-6xl mx-auto px-4 pt-6 space-y-8">
+        {/* Tarjeta destacada del Coach logueado */}
+        <section>
+          <div className="flex items-center justify-between mb-3">
+            <h2 className="text-xs uppercase tracking-wider text-amber-400 font-semibold">
+              Tu Panel Personal (Coach)
+            </h2>
+          </div>
+          <div
+            onClick={() =>
+              setSelectedSubject({ type: 'coach', id: coach.id, name: `Coach ${coach.name}` })
+            }
+            className="cursor-pointer bg-gradient-to-br from-zinc-900 to-zinc-900/60 border-2 border-amber-500/40 hover:border-amber-400 rounded-2xl p-5 transition shadow-lg"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+              <div>
+                <h3 className="text-xl font-bold text-white flex items-center gap-2">
+                  {coach.name}
+                  <span className="text-xs bg-amber-500/20 text-amber-300 px-2.5 py-0.5 rounded-full font-medium">
+                    Mis Marcas
+                  </span>
+                </h3>
+                <p className="text-xs text-zinc-400 flex items-center gap-1 mt-1">
+                  <Calendar className="w-3.5 h-3.5" />
+                  Último registro: {coachSummary.lastDate ?? 'Sin registros aún'}
+                </p>
+              </div>
+              <span className="text-xs bg-zinc-800 text-amber-400 px-3 py-1.5 rounded-xl font-medium flex items-center gap-1">
+                <TrendingUp className="w-4 h-4" /> Cargar / Ver Gráfica
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+              {coachSummary.summaryByExercise.map((item) => (
+                <div
+                  key={item.exercise}
+                  className="bg-zinc-950/70 border border-zinc-800/80 rounded-xl p-2.5"
+                >
+                  <p className="text-xs font-medium text-zinc-400 truncate">{item.exercise}</p>
+                  <div className="mt-1.5 flex items-baseline justify-between text-xs">
+                    <span className="text-zinc-500">PR:</span>
+                    <span className="font-bold text-amber-400">
+                      {item.bestPr !== null ? `${item.bestPr} kg` : '-'}
+                    </span>
+                  </div>
+                  <div className="flex items-baseline justify-between text-xs mt-0.5">
+                    <span className="text-zinc-500">RM:</span>
+                    <span className="font-semibold text-zinc-200">
+                      {item.bestRm !== null ? `${item.bestRm} kg` : '-'}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        {/* Buscador y Botón Agregar Alumno */}
+        <section className="space-y-4">
+          <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
+            <div className="relative flex-1">
+              <Search className="w-5 h-5 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Buscar alumno por nombre..."
+                className="w-full bg-zinc-900 border border-zinc-800 focus:border-amber-400 rounded-xl pl-11 pr-4 py-3 text-sm text-white placeholder-zinc-500 outline-none transition"
+              />
+            </div>
+            <button
+              onClick={() => setShowNewAthlete(true)}
+              className="bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold px-5 py-3 rounded-xl flex items-center justify-center gap-2 transition shrink-0"
+            >
+              <UserPlus className="w-5 h-5" /> Nuevo Alumno
+            </button>
+          </div>
+
+          {/* Grilla de Tarjetas de Alumnos */}
+          {loading ? (
+            <p className="text-center text-zinc-500 py-12">Cargando atletas...</p>
+          ) : filteredAthletes.length === 0 ? (
+            <div className="text-center py-12 bg-zinc-900/40 border border-zinc-800/60 rounded-2xl">
+              <p className="text-zinc-400">
+                {search
+                  ? 'No se encontraron alumnos con ese nombre.'
+                  : 'Todavía no hay alumnos registrados. Hacé clic en "Nuevo Alumno".'}
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {filteredAthletes.map((athlete) => {
+                const { lastDate, summaryByExercise } = getSummaryForSubject('athlete', athlete.id);
+                return (
+                  <div
+                    key={athlete.id}
+                    onClick={() =>
+                      setSelectedSubject({
+                        type: 'athlete',
+                        id: athlete.id,
+                        name: athlete.full_name,
+                      })
+                    }
+                    className="cursor-pointer bg-zinc-900 border border-zinc-800 hover:border-zinc-600 rounded-2xl p-5 transition flex flex-col justify-between"
+                  >
+                    <div className="flex items-start justify-between gap-2 mb-4">
+                      <div>
+                        <h3 className="text-lg font-bold text-white">{athlete.full_name}</h3>
+                        <p className="text-xs text-zinc-400 flex items-center gap-1 mt-0.5">
+                          <Calendar className="w-3.5 h-3.5" />
+                          Último registro: {lastDate ?? 'Sin registros'}
+                        </p>
+                      </div>
+                      <span className="text-xs bg-zinc-800 text-zinc-300 px-2.5 py-1 rounded-lg flex items-center gap-1">
+                        <Trophy className="w-3.5 h-3.5 text-amber-400" /> Abrir
+                      </span>
+                    </div>
+
+                    {/* Mini resumen de los 6 ejercicios */}
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      {summaryByExercise.map((item) => (
+                        <div
+                          key={item.exercise}
+                          className="bg-zinc-950/70 border border-zinc-800/70 rounded-xl p-2"
+                        >
+                          <p className="text-[11px] font-medium text-zinc-400 truncate">
+                            {item.exercise}
+                          </p>
+                          <div className="flex justify-between text-xs mt-1">
+                            <span className="text-zinc-500">PR</span>
+                            <span className="font-bold text-amber-400">
+                              {item.bestPr !== null ? `${item.bestPr}kg` : '-'}
+                            </span>
+                          </div>
+                          <div className="flex justify-between text-xs">
+                            <span className="text-zinc-500">RM</span>
+                            <span className="font-semibold text-zinc-200">
+                              {item.bestRm !== null ? `${item.bestRm}kg` : '-'}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      </main>
+
+      {/* Modal: Nuevo Alumno */}
+      {showNewAthlete && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-zinc-900 border border-zinc-800 rounded-2xl w-full max-w-md p-6">
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-lg font-bold">Registrar Nuevo Alumno</h3>
+              <button
+                onClick={() => setShowNewAthlete(false)}
+                className="text-zinc-400 hover:text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleCreateAthlete} className="space-y-4">
+              <div>
+                <label className="block text-sm text-zinc-400 mb-1.5">Nombre completo</label>
+                <input
+                  type="text"
+                  required
+                  autoFocus
+                  value={newAthleteName}
+                  onChange={(e) => setNewAthleteName(e.target.value)}
+                  placeholder="Ej. Martín Gómez"
+                  className="w-full bg-zinc-950 border border-zinc-800 focus:border-amber-400 rounded-xl px-4 py-3 text-white outline-none"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowNewAthlete(false)}
+                  className="px-4 py-2.5 rounded-xl bg-zinc-800 text-zinc-300 text-sm"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingAthlete}
+                  className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold text-sm"
+                >
+                  {savingAthlete ? 'Guardando...' : 'Guardar Alumno'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Detalle, Carga de PR/RM y Gráfica Histórica */}
+      {selectedSubject && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-zinc-900 border border-zinc-800 rounded-2xl w-full max-w-2xl p-6 my-8">
+            <div className="flex items-center justify-between mb-5">
+              <div>
+                <span className="text-xs uppercase tracking-wider text-amber-400 font-semibold">
+                  {selectedSubject.type === 'coach' ? 'Ficha de Coach' : 'Ficha de Alumno'}
+                </span>
+                <h3 className="text-2xl font-bold text-white">{selectedSubject.name}</h3>
+              </div>
+              <button
+                onClick={() => setSelectedSubject(null)}
+                className="p-2 rounded-xl bg-zinc-800 text-zinc-400 hover:text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Selector de Ejercicio */}
+            <div className="flex flex-wrap gap-2 mb-6">
+              {EXERCISES.map((ex) => (
+                <button
+                  key={ex}
+                  onClick={() => setSelectedExercise(ex)}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition ${
+                    selectedExercise === ex
+                      ? 'bg-amber-500 text-zinc-950'
+                      : 'bg-zinc-950 text-zinc-400 border border-zinc-800 hover:text-white'
+                  }`}
+                >
+                  {ex}
+                </button>
+              ))}
+            </div>
+
+            {/* Formulario para registrar nuevo PR / RM */}
+            <form
+              onSubmit={handleSaveRecord}
+              className="bg-zinc-950/80 border border-zinc-800 rounded-2xl p-4 mb-6"
+            >
+              <p className="text-sm font-semibold text-zinc-200 mb-3">
+                Cargar nueva marca en <span className="text-amber-400">{selectedExercise}</span>
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs text-zinc-400 mb-1">PR (kg)</label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    value={prInput}
+                    onChange={(e) => setPrInput(e.target.value)}
+                    placeholder="Ej. 120"
+                    className="w-full bg-zinc-900 border border-zinc-800 focus:border-amber-400 rounded-xl px-3 py-2.5 text-sm text-white outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-zinc-400 mb-1">RM (kg)</label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    value={rmInput}
+                    onChange={(e) => setRmInput(e.target.value)}
+                    placeholder="Ej. 110"
+                    className="w-full bg-zinc-900 border border-zinc-800 focus:border-amber-400 rounded-xl px-3 py-2.5 text-sm text-white outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-zinc-400 mb-1">Fecha</label>
+                  <input
+                    type="date"
+                    value={dateInput}
+                    onChange={(e) => setDateInput(e.target.value)}
+                    className="w-full bg-zinc-900 border border-zinc-800 focus:border-amber-400 rounded-xl px-3 py-2.5 text-sm text-white outline-none"
+                  />
+                </div>
+              </div>
+              <button
+                type="submit"
+                disabled={savingRecord || (!prInput && !rmInput)}
+                className="mt-3 w-full bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-zinc-950 font-semibold py-2.5 rounded-xl text-sm flex items-center justify-center gap-1.5 transition"
+              >
+                <Plus className="w-4 h-4" />
+                {savingRecord ? 'Guardando marca...' : 'Registrar Marca'}
+              </button>
+            </form>
+
+            {/* Gráfica de Progreso Histórico */}
+            <div className="bg-zinc-950/60 border border-zinc-800 rounded-2xl p-4">
+              <h4 className="text-sm font-semibold text-zinc-300 mb-4 flex items-center gap-2">
+                <TrendingUp className="w-4 h-4 text-amber-400" />
+                Progreso Histórico — {selectedExercise} (kg)
+              </h4>
+
+              {chartData.length === 0 ? (
+                <p className="text-center text-zinc-500 text-sm py-10">
+                  Aún no hay registros históricos para {selectedExercise}.
+                </p>
+              ) : (
+                <div className="h-64 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <LineChart data={chartData}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#27272a" />
+                      <XAxis dataKey="fecha" stroke="#a1a1aa" fontSize={12} />
+                      <YAxis stroke="#a1a1aa" fontSize={12} unit="kg" />
+                      <Tooltip
+                        contentStyle={{
+                          backgroundColor: '#18181b',
+                          borderColor: '#3f3f46',
+                          borderRadius: '12px',
+                        }}
+                      />
+                      <Legend />
+                      <Line
+                        type="monotone"
+                        dataKey="PR"
+                        name="PR (kg)"
+                        stroke="#fbbf24"
+                        strokeWidth={3}
+                        dot={{ r: 5 }}
+                        connectNulls
+                      />
+                      <Line
+                        type="monotone"
+                        dataKey="RM"
+                        name="RM (kg)"
+                        stroke="#38bdf8"
+                        strokeWidth={3}
+                        dot={{ r: 5 }}
+                        connectNulls
+                      />
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

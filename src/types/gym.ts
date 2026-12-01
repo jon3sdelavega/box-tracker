@@ -1,0 +1,35 @@
+export const EXERCISES = [
+  'Sentadilla',
+  'Press Banca',
+  'Peso Muerto',
+  'Snatch',
+  'Clean',
+  'Clean & Jerk',
+] as const;
+
+export type ExerciseName = (typeof EXERCISES)[number];
+
+export interface Coach {
+  id: string;
+  name: string;
+  pin: string;
+}
+
+export interface Athlete {
+  id: string;
+  full_name: string;
+  created_by: string | null;
+  created_at: string;
+}
+
+export interface GymRecord {
+  id: string;
+  athlete_id: string | null;
+  coach_owner_id: string | null;
+  exercise: ExerciseName;
+  pr_kg: number | null;
+  rm_kg: number | null;
+  recorded_at: string;
+  logged_by_coach_id: string | null;
+  created_at: string;
+}
