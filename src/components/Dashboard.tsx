@@ -7,13 +7,13 @@ import {
   Search,
   UserPlus,
   LogOut,
-  Trophy,
   Calendar,
   TrendingUp,
   Plus,
   X,
   Dumbbell,
   Percent,
+  Eye,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -37,7 +37,17 @@ type SelectedSubject =
 
 const PERCENTAGES = [60, 70, 80, 90] as const;
 
-// Calcula el porcentaje redondeando a 0.5 kg (práctico para discos de gimnasio)
+// Formatea YYYY-MM-DD a dd-mm-aaaa sin desfase de zona horaria
+function formatDateAR(isoDate: string | null): string {
+  if (!isoDate) return 'Sin registros';
+  const datePart = isoDate.split('T')[0];
+  const parts = datePart.split('-');
+  if (parts.length !== 3) return isoDate;
+  const [year, month, day] = parts;
+  return `${day}-${month}-${year}`;
+}
+
+// Calcula porcentaje redondeando a 0.5 kg
 function calcPct(value: number | null, pct: number): string {
   if (value === null || Number.isNaN(value)) return '-';
   const raw = (value * pct) / 100;
@@ -50,9 +60,6 @@ export default function Dashboard({ coach, onLogout }: DashboardProps) {
   const [records, setRecords] = useState<GymRecord[]>([]);
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
-
-  // Ejercicio activo en la mini-tabla de porcentajes de cada tarjeta (key = subjectId)
-  const [cardExerciseMap, setCardExerciseMap] = useState<Record<string, ExerciseName>>({});
 
   // Modal Nuevo Alumno
   const [showNewAthlete, setShowNewAthlete] = useState(false);
@@ -142,6 +149,15 @@ export default function Dashboard({ coach, onLogout }: DashboardProps) {
     return athletes.filter((a) => a.full_name.toLowerCase().includes(term));
   }, [athletes, search]);
 
+  const handleOpenSubject = (subject: SelectedSubject) => {
+    const summary = getSummaryForSubject(subject.type, subject.id);
+    const firstWithData = summary.summaryByExercise.find(
+      (s) => s.lastPr !== null || s.lastRm !== null
+    );
+    setSelectedExercise(firstWithData?.exercise ?? EXERCISES[0]);
+    setSelectedSubject(subject);
+  };
+
   const handleCreateAthlete = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newAthleteName.trim()) return;
@@ -186,7 +202,7 @@ export default function Dashboard({ coach, onLogout }: DashboardProps) {
     }
   };
 
-  // Datos históricos filtrados para la gráfica del modal abierto
+  // Datos históricos filtrados para la gráfica del modal abierto (con fecha dd-mm-aaaa)
   const chartData = useMemo(() => {
     if (!selectedSubject) return [];
     return records
@@ -198,105 +214,21 @@ export default function Dashboard({ coach, onLogout }: DashboardProps) {
         return matchesOwner && r.exercise === selectedExercise;
       })
       .map((r) => ({
-        fecha: r.recorded_at,
+        fecha: formatDateAR(r.recorded_at),
         PR: r.pr_kg ? Number(r.pr_kg) : null,
         RM: r.rm_kg ? Number(r.rm_kg) : null,
       }));
   }, [records, selectedSubject, selectedExercise]);
 
-  // Renderiza la mini-grilla interactiva de porcentajes (60%, 70%, 80%, 90%) dentro de cada tarjeta
-  const renderPercentagesGrid = (
-    subjectId: string,
-    summaryByExercise: ReturnType<typeof getSummaryForSubject>['summaryByExercise']
-  ) => {
-    const firstWithData = summaryByExercise.find((s) => s.lastPr !== null || s.lastRm !== null);
-    const activeExercise =
-      cardExerciseMap[subjectId] ?? firstWithData?.exercise ?? EXERCISES[0];
-    const currentStats =
-      summaryByExercise.find((s) => s.exercise === activeExercise) ?? summaryByExercise[0];
-
-    return (
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="mt-3 pt-3 border-t border-zinc-800/80 cursor-default"
-      >
-        <div className="flex items-center justify-between gap-2 mb-2">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400 flex items-center gap-1">
-            <Percent className="w-3 h-3 text-amber-400" />
-            Porcentajes último registro
-          </span>
-          <span className="text-[11px] text-zinc-500">
-            Base: PR {currentStats.lastPr !== null ? `${currentStats.lastPr}kg` : '-'} · RM{' '}
-            {currentStats.lastRm !== null ? `${currentStats.lastRm}kg` : '-'}
-          </span>
-        </div>
-
-        {/* Selector rápido de ejercicio dentro de la tarjeta */}
-        <div className="flex flex-wrap gap-1 mb-2.5">
-          {EXERCISES.map((ex) => {
-            const isSelected = ex === activeExercise;
-            return (
-              <button
-                key={ex}
-                type="button"
-                onClick={() =>
-                  setCardExerciseMap((prev) => ({
-                    ...prev,
-                    [subjectId]: ex,
-                  }))
-                }
-                className={`px-2 py-1 rounded-lg text-[11px] font-medium transition ${
-                  isSelected
-                    ? 'bg-amber-500 text-zinc-950 font-semibold'
-                    : 'bg-zinc-950/80 text-zinc-400 border border-zinc-800/80 hover:text-zinc-200'
-                }`}
-              >
-                {ex}
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Grilla 2x4 (PR y RM al 60%, 70%, 80%, 90%) */}
-        <div className="bg-zinc-950/90 border border-zinc-800/90 rounded-xl overflow-hidden">
-          <div className="grid grid-cols-5 text-center text-[11px] border-b border-zinc-800/80 bg-zinc-900/60 text-zinc-400 font-semibold">
-            <div className="py-1.5 px-2 text-left">Tipo</div>
-            {PERCENTAGES.map((pct) => (
-              <div key={pct} className="py-1.5">
-                {pct}%
-              </div>
-            ))}
-          </div>
-
-          {/* Fila Último PR */}
-          <div className="grid grid-cols-5 text-center text-xs border-b border-zinc-800/60 items-center">
-            <div className="py-1.5 px-2 text-left text-[11px] font-bold text-amber-400">
-              Últ. PR
-            </div>
-            {PERCENTAGES.map((pct) => (
-              <div key={pct} className="py-1.5 font-semibold text-amber-300">
-                {calcPct(currentStats.lastPr, pct)}
-              </div>
-            ))}
-          </div>
-
-          {/* Fila Último RM */}
-          <div className="grid grid-cols-5 text-center text-xs items-center">
-            <div className="py-1.5 px-2 text-left text-[11px] font-bold text-sky-400">
-              Últ. RM
-            </div>
-            {PERCENTAGES.map((pct) => (
-              <div key={pct} className="py-1.5 font-semibold text-sky-300">
-                {calcPct(currentStats.lastRm, pct)}
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
-    );
-  };
-
   const coachSummary = getSummaryForSubject('coach', coach.id);
+
+  // Resumen activo para el modal desplegado
+  const modalSummary = selectedSubject
+    ? getSummaryForSubject(selectedSubject.type, selectedSubject.id)
+    : null;
+  const activeExerciseStats = modalSummary?.summaryByExercise.find(
+    (s) => s.exercise === selectedExercise
+  );
 
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100 pb-16">
@@ -331,7 +263,7 @@ export default function Dashboard({ coach, onLogout }: DashboardProps) {
           </div>
           <div
             onClick={() =>
-              setSelectedSubject({ type: 'coach', id: coach.id, name: `Coach ${coach.name}` })
+              handleOpenSubject({ type: 'coach', id: coach.id, name: `Coach ${coach.name}` })
             }
             className="cursor-pointer bg-gradient-to-br from-zinc-900 to-zinc-900/60 border-2 border-amber-500/40 hover:border-amber-400 rounded-2xl p-5 transition shadow-lg"
           >
@@ -345,11 +277,11 @@ export default function Dashboard({ coach, onLogout }: DashboardProps) {
                 </h3>
                 <p className="text-xs text-zinc-400 flex items-center gap-1 mt-1">
                   <Calendar className="w-3.5 h-3.5" />
-                  Último registro: {coachSummary.lastDate ?? 'Sin registros aún'}
+                  Último registro: {formatDateAR(coachSummary.lastDate)}
                 </p>
               </div>
               <span className="text-xs bg-zinc-800 text-amber-400 px-3 py-1.5 rounded-xl font-medium flex items-center gap-1">
-                <TrendingUp className="w-4 h-4" /> Cargar / Ver Gráfica
+                <TrendingUp className="w-4 h-4" /> Abrir Ficha y Porcentajes
               </span>
             </div>
 
@@ -375,9 +307,6 @@ export default function Dashboard({ coach, onLogout }: DashboardProps) {
                 </div>
               ))}
             </div>
-
-            {/* Grilla de Porcentajes del Coach */}
-            {renderPercentagesGrid(coach.id, coachSummary.summaryByExercise)}
           </div>
         </section>
 
@@ -402,7 +331,7 @@ export default function Dashboard({ coach, onLogout }: DashboardProps) {
             </button>
           </div>
 
-          {/* Grilla de Tarjetas de Alumnos */}
+          {/* Lista compacta de Alumnos (renglones con nombre y botón "Ver") */}
           {loading ? (
             <p className="text-center text-zinc-500 py-12">Cargando atletas...</p>
           ) : filteredAthletes.length === 0 ? (
@@ -414,64 +343,44 @@ export default function Dashboard({ coach, onLogout }: DashboardProps) {
               </p>
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="space-y-2.5">
               {filteredAthletes.map((athlete) => {
-                const { lastDate, summaryByExercise } = getSummaryForSubject('athlete', athlete.id);
+                const { lastDate } = getSummaryForSubject('athlete', athlete.id);
                 return (
                   <div
                     key={athlete.id}
                     onClick={() =>
-                      setSelectedSubject({
+                      handleOpenSubject({
                         type: 'athlete',
                         id: athlete.id,
                         name: athlete.full_name,
                       })
                     }
-                    className="cursor-pointer bg-zinc-900 border border-zinc-800 hover:border-zinc-600 rounded-2xl p-5 transition flex flex-col justify-between"
+                    className="cursor-pointer bg-zinc-900 border border-zinc-800 hover:border-amber-500/50 rounded-xl px-4 py-3.5 transition flex items-center justify-between gap-3"
                   >
-                    <div>
-                      <div className="flex items-start justify-between gap-2 mb-4">
-                        <div>
-                          <h3 className="text-lg font-bold text-white">{athlete.full_name}</h3>
-                          <p className="text-xs text-zinc-400 flex items-center gap-1 mt-0.5">
-                            <Calendar className="w-3.5 h-3.5" />
-                            Último registro: {lastDate ?? 'Sin registros'}
-                          </p>
-                        </div>
-                        <span className="text-xs bg-zinc-800 text-zinc-300 px-2.5 py-1 rounded-lg flex items-center gap-1">
-                          <Trophy className="w-3.5 h-3.5 text-amber-400" /> Abrir
-                        </span>
-                      </div>
-
-                      {/* Mini resumen de los 6 ejercicios */}
-                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                        {summaryByExercise.map((item) => (
-                          <div
-                            key={item.exercise}
-                            className="bg-zinc-950/70 border border-zinc-800/70 rounded-xl p-2"
-                          >
-                            <p className="text-[11px] font-medium text-zinc-400 truncate">
-                              {item.exercise}
-                            </p>
-                            <div className="flex justify-between text-xs mt-1">
-                              <span className="text-zinc-500">PR</span>
-                              <span className="font-bold text-amber-400">
-                                {item.bestPr !== null ? `${item.bestPr}kg` : '-'}
-                              </span>
-                            </div>
-                            <div className="flex justify-between text-xs">
-                              <span className="text-zinc-500">RM</span>
-                              <span className="font-semibold text-zinc-200">
-                                {item.bestRm !== null ? `${item.bestRm}kg` : '-'}
-                              </span>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
+                    <div className="min-w-0">
+                      <h3 className="text-base font-bold text-white truncate">
+                        {athlete.full_name}
+                      </h3>
+                      <p className="text-xs text-zinc-400 flex items-center gap-1 mt-0.5">
+                        <Calendar className="w-3.5 h-3.5 shrink-0" />
+                        Último registro: {formatDateAR(lastDate)}
+                      </p>
                     </div>
-
-                    {/* Grilla de Porcentajes del Alumno */}
-                    {renderPercentagesGrid(athlete.id, summaryByExercise)}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleOpenSubject({
+                          type: 'athlete',
+                          id: athlete.id,
+                          name: athlete.full_name,
+                        });
+                      }}
+                      className="shrink-0 bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold text-xs px-4 py-2 rounded-lg flex items-center gap-1.5 transition"
+                    >
+                      <Eye className="w-3.5 h-3.5" /> Ver
+                    </button>
                   </div>
                 );
               })}
@@ -527,16 +436,21 @@ export default function Dashboard({ coach, onLogout }: DashboardProps) {
         </div>
       )}
 
-      {/* Modal: Detalle, Carga de PR/RM y Gráfica Histórica */}
-      {selectedSubject && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-zinc-900 border border-zinc-800 rounded-2xl w-full max-w-2xl p-6 my-8">
-            <div className="flex items-center justify-between mb-5">
+      {/* Modal Desplegado: Ficha Completa, Porcentajes, Carga de PR/RM y Gráfica */}
+      {selectedSubject && modalSummary && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-start justify-center p-4 overflow-y-auto">
+          <div className="bg-zinc-900 border border-zinc-800 rounded-2xl w-full max-w-2xl p-5 sm:p-6 my-6">
+            {/* Cabecera del Modal */}
+            <div className="flex items-start justify-between gap-2 mb-5">
               <div>
                 <span className="text-xs uppercase tracking-wider text-amber-400 font-semibold">
                   {selectedSubject.type === 'coach' ? 'Ficha de Coach' : 'Ficha de Alumno'}
                 </span>
                 <h3 className="text-2xl font-bold text-white">{selectedSubject.name}</h3>
+                <p className="text-xs text-zinc-400 flex items-center gap-1 mt-1">
+                  <Calendar className="w-3.5 h-3.5" />
+                  Último registro: {formatDateAR(modalSummary.lastDate)}
+                </p>
               </div>
               <button
                 onClick={() => setSelectedSubject(null)}
@@ -546,11 +460,52 @@ export default function Dashboard({ coach, onLogout }: DashboardProps) {
               </button>
             </div>
 
-            {/* Selector de Ejercicio */}
-            <div className="flex flex-wrap gap-2 mb-6">
+            {/* Resumen General de Mejores Marcas (PR y RM) de los 6 ejercicios */}
+            <div className="mb-6">
+              <p className="text-xs uppercase tracking-wider text-zinc-400 font-semibold mb-2">
+                Mejores Marcas Registradas (PR / RM)
+              </p>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                {modalSummary.summaryByExercise.map((item) => {
+                  const isActive = item.exercise === selectedExercise;
+                  return (
+                    <button
+                      key={item.exercise}
+                      type="button"
+                      onClick={() => setSelectedExercise(item.exercise)}
+                      className={`text-left rounded-xl p-2.5 border transition ${
+                        isActive
+                          ? 'bg-zinc-950 border-amber-500'
+                          : 'bg-zinc-950/70 border-zinc-800/80 hover:border-zinc-700'
+                      }`}
+                    >
+                      <p className="text-[11px] font-medium text-zinc-400 truncate">
+                        {item.exercise}
+                      </p>
+                      <div className="flex justify-between text-xs mt-1">
+                        <span className="text-zinc-500">PR</span>
+                        <span className="font-bold text-amber-400">
+                          {item.bestPr !== null ? `${item.bestPr}kg` : '-'}
+                        </span>
+                      </div>
+                      <div className="flex justify-between text-xs">
+                        <span className="text-zinc-500">RM</span>
+                        <span className="font-semibold text-zinc-200">
+                          {item.bestRm !== null ? `${item.bestRm}kg` : '-'}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Selector de Ejercicio Activo */}
+            <div className="flex flex-wrap gap-2 mb-5">
               {EXERCISES.map((ex) => (
                 <button
                   key={ex}
+                  type="button"
                   onClick={() => setSelectedExercise(ex)}
                   className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition ${
                     selectedExercise === ex
@@ -562,6 +517,67 @@ export default function Dashboard({ coach, onLogout }: DashboardProps) {
                 </button>
               ))}
             </div>
+
+            {/* Grilla de Porcentajes (60%, 70%, 80%, 90%) del Último PR y Último RM */}
+            {activeExerciseStats && (
+              <div className="bg-zinc-950/90 border border-zinc-800 rounded-2xl p-4 mb-6">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                  <span className="text-xs font-semibold uppercase tracking-wider text-zinc-300 flex items-center gap-1.5">
+                    <Percent className="w-3.5 h-3.5 text-amber-400" />
+                    Porcentajes — {selectedExercise}
+                  </span>
+                  <span className="text-xs text-zinc-400">
+                    Último PR:{' '}
+                    <strong className="text-amber-400">
+                      {activeExerciseStats.lastPr !== null
+                        ? `${activeExerciseStats.lastPr}kg`
+                        : '-'}
+                    </strong>{' '}
+                    · Último RM:{' '}
+                    <strong className="text-sky-400">
+                      {activeExerciseStats.lastRm !== null
+                        ? `${activeExerciseStats.lastRm}kg`
+                        : '-'}
+                    </strong>
+                  </span>
+                </div>
+
+                <div className="border border-zinc-800/90 rounded-xl overflow-hidden">
+                  <div className="grid grid-cols-5 text-center text-xs border-b border-zinc-800/80 bg-zinc-900/70 text-zinc-400 font-semibold">
+                    <div className="py-2 px-2.5 text-left">Tipo</div>
+                    {PERCENTAGES.map((pct) => (
+                      <div key={pct} className="py-2">
+                        {pct}%
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Fila Último PR */}
+                  <div className="grid grid-cols-5 text-center text-xs sm:text-sm border-b border-zinc-800/60 items-center">
+                    <div className="py-2.5 px-2.5 text-left text-xs font-bold text-amber-400">
+                      Últ. PR
+                    </div>
+                    {PERCENTAGES.map((pct) => (
+                      <div key={pct} className="py-2.5 font-semibold text-amber-300">
+                        {calcPct(activeExerciseStats.lastPr, pct)}
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Fila Último RM */}
+                  <div className="grid grid-cols-5 text-center text-xs sm:text-sm items-center">
+                    <div className="py-2.5 px-2.5 text-left text-xs font-bold text-sky-400">
+                      Últ. RM
+                    </div>
+                    {PERCENTAGES.map((pct) => (
+                      <div key={pct} className="py-2.5 font-semibold text-sky-300">
+                        {calcPct(activeExerciseStats.lastRm, pct)}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* Formulario para registrar nuevo PR / RM */}
             <form
@@ -595,7 +611,9 @@ export default function Dashboard({ coach, onLogout }: DashboardProps) {
                   />
                 </div>
                 <div>
-                  <label className="block text-xs text-zinc-400 mb-1">Fecha</label>
+                  <label className="block text-xs text-zinc-400 mb-1">
+                    Fecha ({formatDateAR(dateInput)})
+                  </label>
                   <input
                     type="date"
                     value={dateInput}
