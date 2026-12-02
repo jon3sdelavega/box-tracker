@@ -14,6 +14,7 @@ import {
   Dumbbell,
   Percent,
   Eye,
+  Trash2,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -73,6 +74,8 @@ export default function Dashboard({ coach, onLogout }: DashboardProps) {
   const [rmInput, setRmInput] = useState('');
   const [dateInput, setDateInput] = useState(() => new Date().toISOString().split('T')[0]);
   const [savingRecord, setSavingRecord] = useState(false);
+  const [deletingAthlete, setDeletingAthlete] = useState(false);
+  const [deletingRecordId, setDeletingRecordId] = useState<string | null>(null);
 
   const fetchData = async () => {
     const [athletesRes, recordsRes] = await Promise.all([
@@ -176,6 +179,27 @@ export default function Dashboard({ coach, onLogout }: DashboardProps) {
     }
   };
 
+  const handleDeleteAthlete = async () => {
+    if (!selectedSubject || selectedSubject.type !== 'athlete') return;
+
+    const confirmed = window.confirm(
+      `¿Seguro que querés eliminar a "${selectedSubject.name}" y todas sus marcas registradas? Esta acción no se puede deshacer.`
+    );
+    if (!confirmed) return;
+
+    setDeletingAthlete(true);
+
+    // Borra primero las mediciones del alumno y luego el registro del atleta
+    await supabase.from('records').delete().eq('athlete_id', selectedSubject.id);
+    const { error } = await supabase.from('athletes').delete().eq('id', selectedSubject.id);
+
+    setDeletingAthlete(false);
+    if (!error) {
+      setSelectedSubject(null);
+      fetchData();
+    }
+  };
+
   const handleSaveRecord = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedSubject) return;
@@ -202,23 +226,48 @@ export default function Dashboard({ coach, onLogout }: DashboardProps) {
     }
   };
 
-  // Datos históricos filtrados para la gráfica del modal abierto (con fecha dd-mm-aaaa)
-  const chartData = useMemo(() => {
+  const handleDeleteRecord = async (record: GymRecord) => {
+    const label = [
+      record.pr_kg !== null ? `PR: ${record.pr_kg}kg` : null,
+      record.rm_kg !== null ? `RM: ${record.rm_kg}kg` : null,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+
+    const confirmed = window.confirm(
+      `¿Eliminar el registro del ${formatDateAR(record.recorded_at)} (${label}) en ${record.exercise}?`
+    );
+    if (!confirmed) return;
+
+    setDeletingRecordId(record.id);
+    const { error } = await supabase.from('records').delete().eq('id', record.id);
+    setDeletingRecordId(null);
+
+    if (!error) {
+      fetchData();
+    }
+  };
+
+  // Registros filtrados para el sujeto y ejercicio activo en el modal
+  const subjectExerciseRecords = useMemo(() => {
     if (!selectedSubject) return [];
-    return records
-      .filter((r) => {
-        const matchesOwner =
-          selectedSubject.type === 'coach'
-            ? r.coach_owner_id === selectedSubject.id
-            : r.athlete_id === selectedSubject.id;
-        return matchesOwner && r.exercise === selectedExercise;
-      })
-      .map((r) => ({
-        fecha: formatDateAR(r.recorded_at),
-        PR: r.pr_kg ? Number(r.pr_kg) : null,
-        RM: r.rm_kg ? Number(r.rm_kg) : null,
-      }));
+    return records.filter((r) => {
+      const matchesOwner =
+        selectedSubject.type === 'coach'
+          ? r.coach_owner_id === selectedSubject.id
+          : r.athlete_id === selectedSubject.id;
+      return matchesOwner && r.exercise === selectedExercise;
+    });
   }, [records, selectedSubject, selectedExercise]);
+
+  // Datos históricos para la gráfica (cronológico ascendente)
+  const chartData = useMemo(() => {
+    return subjectExerciseRecords.map((r) => ({
+      fecha: formatDateAR(r.recorded_at),
+      PR: r.pr_kg ? Number(r.pr_kg) : null,
+      RM: r.rm_kg ? Number(r.rm_kg) : null,
+    }));
+  }, [subjectExerciseRecords]);
 
   const coachSummary = getSummaryForSubject('coach', coach.id);
 
@@ -452,20 +501,36 @@ export default function Dashboard({ coach, onLogout }: DashboardProps) {
                   Último registro: {formatDateAR(modalSummary.lastDate)}
                 </p>
               </div>
-              <button
-                onClick={() => setSelectedSubject(null)}
-                className="p-2 rounded-xl bg-zinc-800 text-zinc-400 hover:text-white"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              <div className="flex items-center gap-2">
+                {selectedSubject.type === 'athlete' && (
+                  <button
+                    type="button"
+                    onClick={handleDeleteAthlete}
+                    disabled={deletingAthlete}
+                    title="Eliminar alumno"
+                    className="p-2 rounded-xl bg-red-950/60 border border-red-900/60 text-red-400 hover:bg-red-900/60 hover:text-red-200 transition flex items-center gap-1.5 text-xs font-medium"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    <span className="hidden sm:inline">
+                      {deletingAthlete ? 'Eliminando...' : 'Eliminar Alumno'}
+                    </span>
+                  </button>
+                )}
+                <button
+                  onClick={() => setSelectedSubject(null)}
+                  className="p-2 rounded-xl bg-zinc-800 text-zinc-400 hover:text-white"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
 
-            {/* Resumen General de Mejores Marcas (PR y RM) de los 6 ejercicios */}
+            {/* Resumen General de Mejores Marcas (PR y RM) */}
             <div className="mb-6">
               <p className="text-xs uppercase tracking-wider text-zinc-400 font-semibold mb-2">
                 Mejores Marcas Registradas (PR / RM)
               </p>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
                 {modalSummary.summaryByExercise.map((item) => {
                   const isActive = item.exercise === selectedExercise;
                   return (
@@ -633,7 +698,7 @@ export default function Dashboard({ coach, onLogout }: DashboardProps) {
             </form>
 
             {/* Gráfica de Progreso Histórico */}
-            <div className="bg-zinc-950/60 border border-zinc-800 rounded-2xl p-4">
+            <div className="bg-zinc-950/60 border border-zinc-800 rounded-2xl p-4 mb-6">
               <h4 className="text-sm font-semibold text-zinc-300 mb-4 flex items-center gap-2">
                 <TrendingUp className="w-4 h-4 text-amber-400" />
                 Progreso Histórico — {selectedExercise} (kg)
@@ -681,6 +746,48 @@ export default function Dashboard({ coach, onLogout }: DashboardProps) {
                 </div>
               )}
             </div>
+
+            {/* Historial de Mediciones con opción de Eliminar */}
+            {subjectExerciseRecords.length > 0 && (
+              <div className="bg-zinc-950/60 border border-zinc-800 rounded-2xl p-4">
+                <h4 className="text-xs uppercase tracking-wider font-semibold text-zinc-400 mb-3">
+                  Mediciones Registradas — {selectedExercise} ({subjectExerciseRecords.length})
+                </h4>
+                <div className="divide-y divide-zinc-800/80">
+                  {[...subjectExerciseRecords].reverse().map((rec) => (
+                    <div
+                      key={rec.id}
+                      className="py-2.5 flex items-center justify-between gap-3 text-xs sm:text-sm"
+                    >
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                        <span className="text-zinc-400 font-medium">
+                          {formatDateAR(rec.recorded_at)}
+                        </span>
+                        {rec.pr_kg !== null && (
+                          <span className="text-amber-400 font-semibold">
+                            PR: {rec.pr_kg} kg
+                          </span>
+                        )}
+                        {rec.rm_kg !== null && (
+                          <span className="text-sky-400 font-semibold">
+                            RM: {rec.rm_kg} kg
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteRecord(rec)}
+                        disabled={deletingRecordId === rec.id}
+                        title="Eliminar esta medición"
+                        className="p-1.5 rounded-lg text-zinc-500 hover:text-red-400 hover:bg-red-950/50 transition shrink-0"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
