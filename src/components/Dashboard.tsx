@@ -68,7 +68,7 @@ export default function Dashboard({ coach, onLogout }: DashboardProps) {
 
   // Modal Detalle / Carga / Gráfica
   const [selectedSubject, setSelectedSubject] = useState<SelectedSubject | null>(null);
-  const [selectedExercise, setSelectedExercise] = useState<ExerciseName>('Sentadilla');
+  const [selectedExercise, setSelectedExercise] = useState<ExerciseName>(EXERCISES[0]);
   const [prInput, setPrInput] = useState('');
   const [rmInput, setRmInput] = useState('');
   const [dateInput, setDateInput] = useState(() => new Date().toISOString().split('T')[0]);
@@ -285,7 +285,7 @@ export default function Dashboard({ coach, onLogout }: DashboardProps) {
               </span>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
               {coachSummary.summaryByExercise.map((item) => (
                 <div
                   key={item.exercise}

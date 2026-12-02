@@ -1,10 +1,14 @@
 export const EXERCISES = [
-  'Sentadilla',
+  'Back Squat',
   'Press Banca',
-  'Peso Muerto',
+  'Deadlift',
   'Snatch',
   'Clean',
   'Clean & Jerk',
+  'Front Squat',
+  'Push Press', 
+  'Press Strict',
+  'Split Jerk',
 ] as const;
 
 export type ExerciseName = (typeof EXERCISES)[number];
