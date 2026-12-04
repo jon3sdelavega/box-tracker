@@ -15,6 +15,7 @@ import {
   Percent,
   Eye,
   Trash2,
+  Scale,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -56,6 +57,14 @@ function calcPct(value: number | null, pct: number): string {
   return `${rounded}kg`;
 }
 
+// Calcula únicamente el valor numérico del IMC
+function calculateBMI(heightCm?: number | null, weightKg?: number | null): string | null {
+  if (!heightCm || !weightKg || heightCm <= 0 || weightKg <= 0) return null;
+  const heightM = heightCm / 100;
+  const bmi = weightKg / (heightM * heightM);
+  return bmi.toFixed(1);
+}
+
 export default function Dashboard({ coach, onLogout }: DashboardProps) {
   const [athletes, setAthletes] = useState<Athlete[]>([]);
   const [records, setRecords] = useState<GymRecord[]>([]);
@@ -66,6 +75,12 @@ export default function Dashboard({ coach, onLogout }: DashboardProps) {
   const [showNewAthlete, setShowNewAthlete] = useState(false);
   const [newAthleteName, setNewAthleteName] = useState('');
   const [savingAthlete, setSavingAthlete] = useState(false);
+
+  // Modal Datos Corporales / IMC
+  const [bioAthlete, setBioAthlete] = useState<Athlete | null>(null);
+  const [heightInput, setHeightInput] = useState('');
+  const [weightInput, setWeightInput] = useState('');
+  const [savingBio, setSavingBio] = useState(false);
 
   // Modal Detalle / Carga / Gráfica
   const [selectedSubject, setSelectedSubject] = useState<SelectedSubject | null>(null);
@@ -161,6 +176,35 @@ export default function Dashboard({ coach, onLogout }: DashboardProps) {
     setSelectedSubject(subject);
   };
 
+  const handleOpenBioModal = (athlete: Athlete) => {
+    setBioAthlete(athlete);
+    setHeightInput(athlete.height_cm ? String(athlete.height_cm) : '');
+    setWeightInput(athlete.weight_kg ? String(athlete.weight_kg) : '');
+  };
+
+  const handleSaveBio = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!bioAthlete) return;
+
+    setSavingBio(true);
+    const parsedHeight = heightInput.trim() ? parseFloat(heightInput) : null;
+    const parsedWeight = weightInput.trim() ? parseFloat(weightInput) : null;
+
+    const { error } = await supabase
+      .from('athletes')
+      .update({
+        height_cm: parsedHeight,
+        weight_kg: parsedWeight,
+      })
+      .eq('id', bioAthlete.id);
+
+    setSavingBio(false);
+    if (!error) {
+      setBioAthlete(null);
+      fetchData();
+    }
+  };
+
   const handleCreateAthlete = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newAthleteName.trim()) return;
@@ -189,7 +233,6 @@ export default function Dashboard({ coach, onLogout }: DashboardProps) {
 
     setDeletingAthlete(true);
 
-    // Borra primero las mediciones del alumno y luego el registro del atleta
     await supabase.from('records').delete().eq('athlete_id', selectedSubject.id);
     const { error } = await supabase.from('athletes').delete().eq('id', selectedSubject.id);
 
@@ -248,7 +291,6 @@ export default function Dashboard({ coach, onLogout }: DashboardProps) {
     }
   };
 
-  // Registros filtrados para el sujeto y ejercicio activo en el modal
   const subjectExerciseRecords = useMemo(() => {
     if (!selectedSubject) return [];
     return records.filter((r) => {
@@ -260,7 +302,6 @@ export default function Dashboard({ coach, onLogout }: DashboardProps) {
     });
   }, [records, selectedSubject, selectedExercise]);
 
-  // Datos históricos para la gráfica (cronológico ascendente)
   const chartData = useMemo(() => {
     return subjectExerciseRecords.map((r) => ({
       fecha: formatDateAR(r.recorded_at),
@@ -271,12 +312,23 @@ export default function Dashboard({ coach, onLogout }: DashboardProps) {
 
   const coachSummary = getSummaryForSubject('coach', coach.id);
 
-  // Resumen activo para el modal desplegado
   const modalSummary = selectedSubject
     ? getSummaryForSubject(selectedSubject.type, selectedSubject.id)
     : null;
   const activeExerciseStats = modalSummary?.summaryByExercise.find(
     (s) => s.exercise === selectedExercise
+  );
+
+  // Alumno activo si el modal desplegado es de un atleta
+  const selectedAthleteData =
+    selectedSubject?.type === 'athlete'
+      ? athletes.find((a) => a.id === selectedSubject.id) ?? null
+      : null;
+
+  // Vista previa en vivo del IMC dentro del mini-modal
+  const previewBMI = calculateBMI(
+    heightInput ? parseFloat(heightInput) : null,
+    weightInput ? parseFloat(weightInput) : null
   );
 
   return (
@@ -380,7 +432,7 @@ export default function Dashboard({ coach, onLogout }: DashboardProps) {
             </button>
           </div>
 
-          {/* Lista compacta de Alumnos (renglones con nombre y botón "Ver") */}
+          {/* Lista compacta de Alumnos (renglones con nombre, datos físicos, botón IMC y botón Ver) */}
           {loading ? (
             <p className="text-center text-zinc-500 py-12">Cargando atletas...</p>
           ) : filteredAthletes.length === 0 ? (
@@ -395,6 +447,9 @@ export default function Dashboard({ coach, onLogout }: DashboardProps) {
             <div className="space-y-2.5">
               {filteredAthletes.map((athlete) => {
                 const { lastDate } = getSummaryForSubject('athlete', athlete.id);
+                const bmiValue = calculateBMI(athlete.height_cm, athlete.weight_kg);
+                const hasAnyBio = athlete.height_cm || athlete.weight_kg;
+
                 return (
                   <div
                     key={athlete.id}
@@ -415,21 +470,58 @@ export default function Dashboard({ coach, onLogout }: DashboardProps) {
                         <Calendar className="w-3.5 h-3.5 shrink-0" />
                         Último registro: {formatDateAR(lastDate)}
                       </p>
+
+                      {/* Resumen directo de Altura, Peso e IMC (sin etiquetas de color) */}
+                      {hasAnyBio && (
+                        <div className="flex flex-wrap items-center gap-1.5 mt-2 text-[11px]">
+                          {athlete.height_cm && (
+                            <span className="bg-zinc-950 border border-zinc-800 text-zinc-300 px-2 py-0.5 rounded-md">
+                              Alt: <strong>{(Number(athlete.height_cm) / 100).toFixed(2)} m</strong>
+                            </span>
+                          )}
+                          {athlete.weight_kg && (
+                            <span className="bg-zinc-950 border border-zinc-800 text-zinc-300 px-2 py-0.5 rounded-md">
+                              Peso: <strong>{athlete.weight_kg} kg</strong>
+                            </span>
+                          )}
+                          {bmiValue && (
+                            <span className="bg-zinc-950 border border-zinc-800 text-amber-400 px-2 py-0.5 rounded-md font-semibold">
+                              IMC: {bmiValue}
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </div>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleOpenSubject({
-                          type: 'athlete',
-                          id: athlete.id,
-                          name: athlete.full_name,
-                        });
-                      }}
-                      className="shrink-0 bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold text-xs px-4 py-2 rounded-lg flex items-center gap-1.5 transition"
-                    >
-                      <Eye className="w-3.5 h-3.5" /> Ver
-                    </button>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleOpenBioModal(athlete);
+                        }}
+                        title="Cargar Altura, Peso e IMC"
+                        className="bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-200 font-semibold text-xs px-3 py-2 rounded-lg flex items-center gap-1.5 transition"
+                      >
+                        <Scale className="w-3.5 h-3.5 text-amber-400" />
+                        <span>IMC</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleOpenSubject({
+                            type: 'athlete',
+                            id: athlete.id,
+                            name: athlete.full_name,
+                          });
+                        }}
+                        className="bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold text-xs px-3.5 py-2 rounded-lg flex items-center gap-1.5 transition"
+                      >
+                        <Eye className="w-3.5 h-3.5" /> Ver
+                      </button>
+                    </div>
                   </div>
                 );
               })}
@@ -485,6 +577,86 @@ export default function Dashboard({ coach, onLogout }: DashboardProps) {
         </div>
       )}
 
+      {/* Modal: Altura, Peso e IMC del Alumno */}
+      {bioAthlete && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-zinc-900 border border-zinc-800 rounded-2xl w-full max-w-md p-6">
+            <div className="flex items-center justify-between mb-4">
+              <div>
+                <span className="text-xs uppercase tracking-wider text-amber-400 font-semibold">
+                  Datos Corporales
+                </span>
+                <h3 className="text-lg font-bold text-white">{bioAthlete.full_name}</h3>
+              </div>
+              <button
+                onClick={() => setBioAthlete(null)}
+                className="p-1.5 rounded-xl bg-zinc-800 text-zinc-400 hover:text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveBio} className="space-y-4">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs text-zinc-400 mb-1.5">Altura (cm)</label>
+                  <input
+                    type="number"
+                    step="1"
+                    min="80"
+                    max="250"
+                    value={heightInput}
+                    onChange={(e) => setHeightInput(e.target.value)}
+                    placeholder="Ej. 175"
+                    className="w-full bg-zinc-950 border border-zinc-800 focus:border-amber-400 rounded-xl px-3.5 py-2.5 text-white outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-zinc-400 mb-1.5">Peso (kg)</label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    min="20"
+                    max="300"
+                    value={weightInput}
+                    onChange={(e) => setWeightInput(e.target.value)}
+                    placeholder="Ej. 78.5"
+                    className="w-full bg-zinc-950 border border-zinc-800 focus:border-amber-400 rounded-xl px-3.5 py-2.5 text-white outline-none"
+                  />
+                </div>
+              </div>
+
+              {/* Resultado calculado en tiempo real (solo valor numérico) */}
+              <div className="bg-zinc-950 border border-zinc-800 rounded-xl p-3.5 flex items-center justify-between">
+                <span className="text-xs text-zinc-400 font-medium">IMC Calculado:</span>
+                {previewBMI ? (
+                  <span className="text-sm font-bold text-amber-400">{previewBMI}</span>
+                ) : (
+                  <span className="text-xs text-zinc-500">Completá altura y peso</span>
+                )}
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setBioAthlete(null)}
+                  className="px-4 py-2.5 rounded-xl bg-zinc-800 text-zinc-300 text-sm"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingBio}
+                  className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold text-sm"
+                >
+                  {savingBio ? 'Guardando...' : 'Guardar Datos'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* Modal Desplegado: Ficha Completa, Porcentajes, Carga de PR/RM y Gráfica */}
       {selectedSubject && modalSummary && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-start justify-center p-4 overflow-y-auto">
@@ -500,7 +672,45 @@ export default function Dashboard({ coach, onLogout }: DashboardProps) {
                   <Calendar className="w-3.5 h-3.5" />
                   Último registro: {formatDateAR(modalSummary.lastDate)}
                 </p>
+
+                {/* Datos físicos también visibles dentro de la ficha desplegada */}
+                {selectedAthleteData && (
+                  <div className="flex flex-wrap items-center gap-1.5 mt-2 text-xs">
+                    {selectedAthleteData.height_cm && (
+                      <span className="bg-zinc-950 border border-zinc-800 text-zinc-300 px-2.5 py-0.5 rounded-md">
+                        Altura:{' '}
+                        <strong>
+                          {(Number(selectedAthleteData.height_cm) / 100).toFixed(2)} m
+                        </strong>
+                      </span>
+                    )}
+                    {selectedAthleteData.weight_kg && (
+                      <span className="bg-zinc-950 border border-zinc-800 text-zinc-300 px-2.5 py-0.5 rounded-md">
+                        Peso: <strong>{selectedAthleteData.weight_kg} kg</strong>
+                      </span>
+                    )}
+                    {(() => {
+                      const bmiValue = calculateBMI(
+                        selectedAthleteData.height_cm,
+                        selectedAthleteData.weight_kg
+                      );
+                      return bmiValue ? (
+                        <span className="bg-zinc-950 border border-zinc-800 text-amber-400 px-2.5 py-0.5 rounded-md font-semibold">
+                          IMC: {bmiValue}
+                        </span>
+                      ) : null;
+                    })()}
+                    <button
+                      type="button"
+                      onClick={() => handleOpenBioModal(selectedAthleteData)}
+                      className="text-amber-400 hover:text-amber-300 underline ml-1 text-[11px]"
+                    >
+                      Editar datos físicos
+                    </button>
+                  </div>
+                )}
               </div>
+
               <div className="flex items-center gap-2">
                 {selectedSubject.type === 'athlete' && (
                   <button

@@ -24,6 +24,8 @@ export interface Athlete {
   full_name: string;
   created_by: string | null;
   created_at: string;
+  height_cm?: number | null;
+  weight_kg?: number | null;
 }
 
 export interface GymRecord {
